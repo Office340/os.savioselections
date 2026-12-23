@@ -692,7 +692,7 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 <div id="heroAction"></div></div></div></section>
 <div class="wrap" id="workspace"></div>
 </main>
-<footer><div class="wrap foot"><span><svg class="ico" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="16" r="1"/><rect x="3" y="10" width="18" height="12" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3"/></svg> Files are processed in this browser.</span><span>Offline version</span><span class="version">SSS · v1.4</span></div></footer>
+<footer><div class="wrap foot"><span><svg class="ico" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="16" r="1"/><rect x="3" y="10" width="18" height="12" rx="2"/><path d="M7 10V7a5 5 0 0 1 10 0v3"/></svg> Files are processed in this browser.</span><span>Offline version</span><span class="version">SSS · v1.4.1</span></div></footer>
 <input type="file" id="picker" hidden>
 <dialog id="modal" aria-labelledby="modalHeading"><div id="modalBody"></div></dialog>
 <div id="toast" role="status" aria-live="polite"></div>
@@ -2778,7 +2778,12 @@ function generate(rows){
    for(let key of ['Name State','Ship To State'])check(/^[A-Z]{2}$/.test(str(f[key])),"Invalid state in "+key+'.');
    function zip5(key){
     const s=str(f[key]);if(/^\d{4}$/.test(s)&&typeof f[key]==='number'){note(key+" · Restored the leading zero. Verify 0"+s+'.');return '0'+s}
-    check(/^\d{5}$/.test(s),key+" must have 5 digits.");return s;
+    if(!s&&key==='Name Zip'){
+     note("Billing ZIP code missing in QuickBooks. The TXT file leaves it blank. Verify the billing address before submitting.");return '';
+    }
+    const plus4=/^(\d{5})-\d{4}$/.exec(s);
+    if(plus4){note(key+" · ZIP+4 "+s+" will be exported as "+plus4[1]+" in the five-character ZIP field.");return plus4[1]}
+    check(/^\d{5}$/.test(s),"Row "+f.row+" · "+key+" must contain five digits or a ZIP+4 code (12345-6789).");return s;
    }
    const via=str(f.Via),isW=via.toUpperCase()==='WESTERN',day=validDate(f.Date,'Date'),due=plusDays(day,30);
    const sh=validDate(f['Ship Date'],'Ship Date');
@@ -2797,13 +2802,22 @@ function generate(rows){
     check(q>0&&q<100000&&Number.isInteger(pack)&&pack>0&&pack<=99999,tag+"Qty or Pack is out of range.");
     let c=Math.floor(q),b=even((q-c)*pack);
     check(b<pack&&Math.abs(q-c-b/pack)<.0001&&Math.abs((q-c)*pack-b)<.01,tag+"the partial case quantity does not match the pack size of "+pack+'.');
-    let unit=decimal(r['Sales Price'],tag+'Sales Price'),amount=decimal(r.Amount,tag+'Amount'),price=even(unit*100),value=even(amount*100);
-    check(Math.abs(even(q*unit*100)-value)<=1,tag+"Qty × Sales Price does not match Amount for "+sku+'.');
-    if(even(q*unit*100)!==value||Math.abs(unit*100-price)>.000001)note(sku+" · Check how the unit price and line amount were rounded.");
-    if(value===0)note(sku+" · Zero amount. Confirm whether this is a sample.");
+    const amount=decimal(r.Amount,tag+'Amount'),value=even(amount*100);
+    // Access exports a null unit price as nine spaces, distinct from an explicit 0.00.
+    let priceText='';
+    if(str(r['Sales Price'])===''){
+     check(amount===0,tag+sku+" · Sales Price is blank but Amount is not zero. Check the price in QuickBooks.");
+     note(tag+sku+" · Sales Price is blank and Amount is $0.00. The TXT keeps the price blank. Confirm this item is free of charge.");
+    }else{
+     const unit=decimal(r['Sales Price'],tag+'Sales Price'),price=even(unit*100);
+     check(Math.abs(even(q*unit*100)-value)<=1,tag+"Qty × Sales Price does not match Amount for "+sku+'.');
+     if(even(q*unit*100)!==value||Math.abs(unit*100-price)>.000001)note(sku+" · Check how the unit price and line amount were rounded.");
+     if(value===0)note(sku+" · Zero amount. Confirm whether this is a sample.");
+     priceText=money(price);
+    }
     if(comment){check(Number.isInteger(q),tag+"fractional fee quantity.");extra+=c;hasFee=true;note(sku+" · Fee with no physical units. Access adds "+c+" to the case count in the order trailer. Confirm with Western.")}
     else{cs+=c;bt+=b}
-    let line=fixed('D',['D',comment?'':c,comment?'':b,sku,'T','',money(price),money(value),comment||'','',''],note);
+    let line=fixed('D',['D',comment?'':c,comment?'':b,sku,'T','',priceText,money(value),comment||'','',''],note);
     check(!repeat.has(line),tag+"duplicate line for "+sku+" . Verify the duplicate and consolidate the lines in QuickBooks.");
     repeat.add(line);ds.push(line);packs.push(comment?null:pack);sum+=value;
    }
@@ -2837,9 +2851,10 @@ function parseTXT(text){
    const id=f[1],day=validDate(f[2],label+"date");
    must(wcID.test(id)&&!seen.has(id),"invalid or duplicate invoice number.");seen.add(id);
    must(f[3]==='WC'&&f[5]&&f[7]&&f[8]&&f[11]&&f[12]&&f[14]&&['D','R'].includes(f[17]),"incomplete or incompatible header.");
-   must([9,15].every(k=>/^[A-Z]{2}$/.test(f[k]))&&[10,16].every(k=>/^\d{5}$/.test(f[k])),"invalid state or ZIP code.");
+   must([9,15].every(k=>/^[A-Z]{2}$/.test(f[k]))&&/^\d{5}$/.test(f[10])&&(!f[16]||/^\d{5}$/.test(f[16])),"invalid state or ZIP code.");
    must(validDate(f[18],label+"due date")===plusDays(day,30),"due date differs from Date + 30 days.");
    o={id,day,h:line,ds:[],customer:f[5],cs:0,bt:0,sum:0,extra:0,hasFee:false,notes:[],repeat:new Set()};
+   if(!f[16])o.notes.push("Billing ZIP code is blank. Verify the billing address before submitting.");
    if(f[5]!==f[11]||f[4]||f[6]||f[20])o.notes.push("Address or reference fields differ from the standard format.");
    if(!f[19]||f[21].length<3)o.notes.push("Incomplete terms or license information.");
    if(f[19]&&!/^net ?30$/i.test(f[19]))o.notes.push("Terms "+f[19]+" with a 30-day due date in the TXT file.");
@@ -2847,6 +2862,9 @@ function parseTXT(text){
    must(o,"line item without a header.");must(f[3]&&f[4]==='T',"missing SKU or T indicator.");
    must(!o.repeat.has(line),"duplicate item line.");o.repeat.add(line);
    if(f[5]||f[9]||f[10])o.notes.push("Additional detail fields for "+f[3]+'.');
+   const v=value(f[7]);
+   must(f[6]!==''||v===0,"blank price with a nonzero amount.");
+   const unitPrice=f[6]===''?null:value(f[6]);
    const fee=fees.get(f[3].toUpperCase());
    if(fee){must(!f[1]&&!f[2]&&f[8]===fee,"unexpected fee format.");o.hasFee=true}
    else{
@@ -2854,9 +2872,10 @@ function parseTXT(text){
     must(c+b>0,"line item has no units.");o.cs+=c;o.bt+=b;
     if(f[8])o.notes.push("Additional comment for "+f[3]+'.');
     if(b)o.notes.push(f[3]+" · Check loose bottles against the QuickBooks pack size.");
-    if(!b&&Math.abs(c*value(f[6])-value(f[7]))>1)o.notes.push(f[3]+" · Amount differs from cases × price. Check QuickBooks.");
+    if(!b&&unitPrice!==null&&Math.abs(c*unitPrice-v)>1)o.notes.push(f[3]+" · Amount differs from cases × price. Check QuickBooks.");
    }
-   value(f[6]);const v=value(f[7]);if(!v)o.notes.push(f[3]+" · Zero amount.");
+   if(unitPrice===null)o.notes.push(f[3]+" · Blank unit price and zero amount. Confirm this item is free of charge.");
+   else if(!v)o.notes.push(f[3]+" · Zero amount.");
    o.sum+=v;o.ds.push(line);
   }else{
    must(o&&o.ds.length&&o.cs+o.bt,"trailer without an invoice or physical items.");
@@ -3418,7 +3437,7 @@ function logInfo(index){
  showModal(events[x.kind],(x.kind==='verified'?"<p>Verification date (NY) · "+usDate(localDay(x.time))+' · '+x.bytes+" matching bytes</p>":'')+"<p>Delivery on "+usDate(x.day)+' · '+plural(x.ids.length)+'</p><p class="tokens">'+safe(x.ids.join(', '))+'</p><p class="meta">SHA-256</p><code>'+safe(x.hash)+'</code>'+undo);
 }
 function guide(){
- showModal("How to use the app","<div class=\"guide\"><h3>Prepare a batch</h3><ol><li>Export <b>QB daily orders.xlsx</b> for a single day in USD. Use MM/DD/YYYY for dates. Recalculate formulas and save the workbook. The app reads saved values from Sheet1, including hidden rows.</li><li>Review the date, invoices, warnings, and delivery instructions. Verify the license, address, and freight. Deselect orders you want to exclude. The app automatically excludes Hand Deliver orders.</li><li>Check the total, open individual invoices to adjust freight if needed, and select <b>Download ssorders.txt</b>. The QuickBooks report is all you need. The TXT file preserves the QuickBooks line item order within each invoice.</li><li>During the transition, add the original TXT file generated separately in Access. Compare the same batch and select <b>Confirm daily match</b> when the files match byte for byte. Each New York calendar day and each delivery date count only once. A different record order prevents approval. The app keeps its original output. After ten verified days, the comparison panel collapses.</li></ol><h3>Access rules</h3><p>The Date field sets the delivery date. The due date is 30 days later. WESTERN uses R and P. Other carriers default to D and C. Open invoice details to change freight. Deselect invoices to exclude them. The app does not import submission history from Access.</p><p>Whole units are cases. The fractional part multiplied by the pack size gives the loose bottle count. Fees have no physical units but may increase the case count in the trailer. Check any discrepancies in amounts or quantities.</p><h3>Review and submit</h3><p>The app checks the SSS file format. ASCII records are 329, 157, and 187 characters long, each followed by CRLF. A match does not guarantee portal acceptance. The app does not contact Western, submit orders, update inventory, or change QuickBooks.</p><p>Check the portal for previous submissions to prevent duplicates. Open the TXT file you actually submitted and record it only after confirming the upload. History stays in this browser. Save a JSON backup to transfer records between versions and store it securely.</p><h3>Reconcile inventory</h3><p>In Inventory, choose both original XLSX files. Verify dates, pack sizes, and vintages. Select a SKU to see the calculations. To simulate shipments, select invoices in Orders and choose Use selection in Inventory, or add a TXT file. The simulation leaves both systems unchanged.</p><h3>Privacy</h3><p>Reports stay in memory while this page is open. Use New batch or Clear to discard them. The offline download includes only the app. Use an up-to-date version of Chrome or Edge.</p></div>");
+ showModal("How to use the app","<div class=\"guide\"><h3>Prepare a batch</h3><ol><li>Export <b>QB daily orders.xlsx</b> for a single day in USD. Use MM/DD/YYYY for dates. Recalculate formulas and save the workbook. The app reads saved values from Sheet1, including hidden rows.</li><li>Review the date, invoices, warnings, and delivery instructions. Verify the license, address, and freight. Deselect orders you want to exclude. The app automatically excludes Hand Deliver orders.</li><li>Check the total, open individual invoices to adjust freight if needed, and select <b>Download ssorders.txt</b>. The QuickBooks report is all you need. The TXT file preserves the QuickBooks line item order within each invoice.</li><li>During the transition, add the original TXT file generated separately in Access. Compare the same batch and select <b>Confirm daily match</b> when the files match byte for byte. Each New York calendar day and each delivery date count only once. A different record order prevents approval. The app keeps its original output. After ten verified days, the comparison panel collapses.</li></ol><h3>Access rules</h3><p>The TXT file uses the first five digits of a ZIP+4 code. A shipping ZIP code is required. A missing billing ZIP code stays blank. A blank sales price stays blank only when the line amount is exactly zero. Verify these exceptions before downloading.</p><p>The Date field sets the delivery date. The due date is 30 days later. WESTERN uses R and P. Other carriers default to D and C. Open invoice details to change freight. Deselect invoices to exclude them. The app does not import submission history from Access.</p><p>Whole units are cases. The fractional part multiplied by the pack size gives the loose bottle count. Fees have no physical units but may increase the case count in the trailer. Check any discrepancies in amounts or quantities.</p><h3>Review and submit</h3><p>The app checks the SSS file format. ASCII records are 329, 157, and 187 characters long, each followed by CRLF. A match does not guarantee portal acceptance. The app does not contact Western, submit orders, update inventory, or change QuickBooks.</p><p>Check the portal for previous submissions to prevent duplicates. Open the TXT file you actually submitted and record it only after confirming the upload. History stays in this browser. Save a JSON backup to transfer records between versions and store it securely.</p><h3>Reconcile inventory</h3><p>In Inventory, choose both original XLSX files. Verify dates, pack sizes, and vintages. Select a SKU to see the calculations. To simulate shipments, select invoices in Orders and choose Use selection in Inventory, or add a TXT file. The simulation leaves both systems unchanged.</p><h3>Privacy</h3><p>Reports stay in memory while this page is open. Use New batch or Clear to discard them. The offline download includes only the app. Use an up-to-date version of Chrome or Edge.</p></div>");
 }
 async function files(purpose,a){
  if(!a.length||working)return;
@@ -3480,6 +3499,12 @@ async function prepare(mode){
  body+=alertBox(record?"This saves a local entry only. The app does not contact Western.":"Generated from QuickBooks · "+txt.length+" bytes · ASCII / CRLF. Downloading does not submit orders. Keep the app and Access files in separate folders.",'info','Info');
  if(warnings.length)body+=fold("Review warnings · "+warnings.length,warnings).replace('<details ','<details open ');
  if(match&&!match.exact)body+=alertBox(match.match?"The sequence differs from Access. The TXT file keeps the QuickBooks item order.":"This batch differs from Access. Review the details before submitting.",'danger')+acknowledge("I reviewed the differences and want to download the file generated from QuickBooks.");
+ if(!record){
+  const noBilling=list.filter(o=>!unpack(o.h)[16]).map(o=>o.full||o.id);
+  const freebies=list.reduce((n,o)=>n+o.ds.filter(d=>!unpack(d)[6]).length,0);
+  if(noBilling.length)body+=acknowledge("I reviewed the missing billing ZIP code for "+noBilling.join(", ")+". Leave the billing ZIP field blank in the TXT file.");
+  if(freebies)body+=acknowledge("I confirmed the no-charge items with blank prices and $0.00 totals ("+plural(freebies,"line item")+").");
+ }
  if(day<nyToday())body+=alertBox("The delivery date has already passed in New York.");
  body+=acknowledge(record?"I confirmed in the portal that these invoices were already submitted.":"I reviewed the date, amounts, quantities, and warnings. I will check the portal for previous submissions.");
  body+='<div class="buttons">'+btn('close',"Cancel",'','soft')+btn('commit',record?"Record submission":"Download ssorders.txt",record?'Check':'Download','solid','',true)+'</div>';
